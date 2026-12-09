@@ -1,11 +1,11 @@
 [package]
 name = "muzzy"
-version = "0.2.0"
+version = "0.3.0-preview.1"
 edition = "2024"
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:chacha20poly1305", "dep:hkdf", "dep:sha2", "dep:getrandom", "dep:windows-sys", "dep:spake2", "dep:image", "dep:semver", "dep:serde", "dep:ureq"]
+gui = ["dep:eframe", "dep:chacha20poly1305", "dep:hkdf", "dep:sha2", "dep:getrandom", "dep:windows-sys", "dep:spake2", "dep:image", "dep:semver", "dep:serde", "dep:ureq", "dep:native-tls"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -21,6 +21,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"], optio
 semver = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 ureq = { version = "3.6", default-features = false, features = ["native-tls", "json"], optional = true }
+native-tls = { version = "0.2", optional = true }
 windows-sys = { version = "0.61.2", optional = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

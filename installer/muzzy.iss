@@ -2,14 +2,21 @@
   #define PayloadDir "..\..\muzzy-package-minimal"
 #endif
 
-#define AppVersion "0.2.0"
+#define AppVersion "0.3.0-preview.1"
+#if Pos("-preview.", AppVersion) > 0
+  #define ProductName "Muzzy Preview"
+  #define ProductId "{{707FBDF5-E08B-4E95-B16E-8E5227C8E264}"
+#else
+  #define ProductName "Muzzy"
+  #define ProductId "{{60680536-4AE4-4BDF-A731-C964C58EE5B2}"
+#endif
 
 [Setup]
-AppId={{60680536-4AE4-4BDF-A731-C964C58EE5B2}
-AppName=Muzzy
+AppId={#ProductId}
+AppName={#ProductName}
 AppVersion={#AppVersion}
 AppPublisher=Muzzy
-DefaultDirName={localappdata}\Programs\Muzzy
+DefaultDirName={localappdata}\Programs\{#ProductName}
 DisableDirPage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -33,8 +40,8 @@ Source: "{#PayloadDir}\media\*"; DestDir: "{app}\media"; Flags: ignoreversion re
 Source: "..\docs\guide.md"; DestDir: "{app}"; DestName: "Muzzy Guide.md"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Muzzy"; Filename: "{app}\muzzy.exe"; WorkingDir: "{app}"
-Name: "{userdesktop}\Muzzy"; Filename: "{app}\muzzy.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userprograms}\{#ProductName}"; Filename: "{app}\muzzy.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\muzzy.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\muzzy.exe"; WorkingDir: "{app}"; Description: "Open Muzzy"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\muzzy.exe"; WorkingDir: "{app}"; Description: "Open {#ProductName}"; Flags: nowait postinstall skipifsilent

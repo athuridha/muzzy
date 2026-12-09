@@ -4,6 +4,7 @@ mod updates;
 use crate::layout::{CAPACITY, Shared};
 use crate::network::discovery::Scanner;
 use crate::pairing::{self, Peer};
+use crate::relay::Endpoint;
 use crate::{Encoder, Preset, Send, StreamEvent, audio, kvm, network, receiver_url, run};
 use eframe::egui::{self, Color32, ComboBox, RichText, TextEdit};
 use std::{
@@ -134,6 +135,8 @@ struct App {
     host_key: Option<[u8; 32]>,
     peer: Option<Peer>,
     pair_job: Option<mpsc::Receiver<std::result::Result<Peer, String>>>,
+    relay: Option<Endpoint>,
+    relay_error: Option<String>,
     show_key: bool,
     edges: Arc<AtomicBool>,
     closing: bool,
@@ -154,6 +157,10 @@ impl App {
         let ffmpeg = media
             .filter(|path| path.is_file())
             .unwrap_or_else(|| PathBuf::from("ffmpeg.exe"));
+        let (relay, relay_error) = match Endpoint::configured() {
+            Ok(endpoint) => (endpoint, None),
+            Err(err) => (None, Some(err.to_string())),
+        };
         Self {
             tab: Tab::Control,
             ip: String::new(),
@@ -190,6 +197,8 @@ impl App {
             host_key: None,
             peer: None,
             pair_job: None,
+            relay,
+            relay_error,
             show_key: false,
             edges: Arc::new(AtomicBool::new(true)),
             closing: false,
@@ -210,10 +219,10 @@ impl App {
             self.pair_job = None;
             match result {
                 Ok(peer) => {
+                    self.control_status = format!("Paired with {}", peer.label());
                     self.peer = Some(peer);
                     self.pair_key.clear();
                     self.show_key = false;
-                    self.control_status = format!("Paired with {}", peer.ip);
                 }
                 Err(err) => {
                     self.control_error = true;
@@ -335,20 +344,12 @@ impl App {
     }
 
     fn connect_device(&mut self) {
-        self.control_error = true;
-        let Some(ip) = Self::parse_ip(&self.host_ip) else {
-            self.control_status = "Select a host or enter its IPv4 address.".into();
-            return;
-        };
-        let pin = self.pair_key.trim();
-        if pin.len() != 6 || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
-            self.control_status = "Enter the six-digit PIN shown on the host.".into();
-            return;
-        }
-        let pin = pin.to_owned();
+        let ip = Self::parse_ip(&self.host_ip);
+        let code = self.pair_key.trim().to_owned();
+        let endpoint = self.relay.clone();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let result = pairing::connect(ip, &pin).map_err(|err| err.to_string());
+            let result = pairing::connect(ip, &code, endpoint).map_err(|err| err.to_string());
             let _ = tx.send(result);
         });
         self.pair_job = Some(rx);
@@ -363,13 +364,17 @@ impl App {
             if self.host {
                 let key = kvm::new_key()?;
                 let key = kvm::parse_key(&key)?;
-                self.host_link = Some(pairing::Host::start(key, stop.clone())?);
+                self.host_link = Some(pairing::Host::start(key, stop.clone(), self.relay.clone())?);
                 self.host_key = Some(key);
                 self.address_refresh = None;
                 Ok((kvm::Role::Host, key))
             } else {
-                let peer = self.peer.ok_or("Pair with a host first.")?;
-                Ok((kvm::Role::Join(peer.ip, self.slot), peer.key))
+                let peer = self.peer.as_ref().ok_or("Pair with a host first.")?;
+                let ip = peer
+                    .ip
+                    .filter(|_| !peer.via_relay)
+                    .ok_or("Cursor control requires a direct LAN connection.")?;
+                Ok((kvm::Role::Join(ip, self.slot), peer.key))
             }
         })() {
             Ok(values) => values,
@@ -424,11 +429,15 @@ impl App {
         if !self.video_detail.is_empty() {
             ui.small(&self.video_detail);
         }
-        if let Some(peer) = self.peer
+        if let Some(ip) = self
+            .peer
+            .as_ref()
+            .filter(|peer| !peer.via_relay)
+            .and_then(|peer| peer.ip)
             && self.stream.is_none()
             && ui.button("Use paired PC as receiver").clicked()
         {
-            self.ip = peer.ip.to_string();
+            self.ip = ip.to_string();
         }
         ui.add_space(4.);
         panel().show(ui, |ui| {
@@ -611,6 +620,9 @@ impl App {
         ui.add_space(5.);
         panel().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if let Some(error) = &self.relay_error {
+                ui.colored_label(ERROR, error);
+            }
             if !self.host && self.peer.is_none() {
                 ui.add_enabled_ui(self.pair_job.is_none(), |ui| {
                     discovered_host(ui, &mut self.control_scanner, &mut self.host_ip);
@@ -622,11 +634,11 @@ impl App {
                                 .hint_text("192.168.1.10"),
                         )
                         .labelled_by(address);
-                        let pin = ui.label("PIN").id;
+                        let pin = ui.label("PIN or invitation").id;
                         ui.add(
                             TextEdit::singleline(&mut self.pair_key)
                                 .password(!self.show_key)
-                                .desired_width(75.),
+                                .desired_width(116.),
                         )
                         .labelled_by(pin);
                         ui.checkbox(&mut self.show_key, "Show");
@@ -642,10 +654,11 @@ impl App {
                 return;
             }
             if !self.host
-                && let Some(peer) = self.peer
+                && let Some(peer) = self.peer.clone()
             {
+                let relayed = peer.via_relay;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Paired with {}", peer.ip));
+                    ui.label(format!("Paired with {}", peer.label()));
                     if ui.button("Watch screen").clicked() {
                         self.monitor.start_watching(peer);
                         self.tab = Tab::Monitor;
@@ -660,6 +673,10 @@ impl App {
                         self.control_error = false;
                     }
                 });
+                if relayed {
+                    ui.colored_label(MUTED, "Live Monitor is available via relay. Cursor control requires a direct LAN connection.");
+                    return;
+                }
                 ui.add_enabled_ui(!connected, |ui| {
                     ui.horizontal(|ui| {
                         let label = ui.label("Screen number").id;
@@ -767,13 +784,29 @@ impl App {
                         } else {
                             ui.small("Create a PIN to connect another PC.");
                         }
-                        if ui.button("New PIN").clicked()
-                            && let Err(err) = host.new_pin()
-                        {
-                            self.control_error = true;
-                            self.control_status = err.to_string();
+                        if ui.button("New PIN").clicked() {
+                            self.copied = "";
+                            if let Err(err) = host.new_pin() {
+                                self.control_error = true;
+                                self.control_status = err.to_string();
+                            }
                         }
                     });
+                    if let Some((code, waiting)) = host.relay_invite(self.selected_ip) {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(waiting, egui::Button::new("Copy invitation")).clicked() {
+                                ui.ctx().copy_text(code);
+                                self.copied = "Invitation copied";
+                            }
+                            if waiting {
+                                if self.copied == "Invitation copied" {
+                                    ui.small(self.copied);
+                                }
+                            } else {
+                                ui.small("Waiting for the relay…");
+                            }
+                        });
+                    }
                     if !host.discovery {
                         ui.small("Discovery is unavailable. Connect by IP.");
                     }
@@ -948,7 +981,12 @@ impl eframe::App for App {
                         .show(ui, |ui| match self.tab {
                             Tab::Video => self.video_panel(ui),
                             Tab::Control => self.control_panel(ui),
-                            Tab::Monitor => self.monitor.panel(ui, self.host_key, self.peer),
+                            Tab::Monitor => self.monitor.panel(
+                                ui,
+                                self.host_key,
+                                self.peer.as_ref(),
+                                self.relay.as_ref(),
+                            ),
                         });
                 });
             });

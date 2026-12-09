@@ -18,6 +18,16 @@ If pairing times out, verify that the host shows **Session active** and copy the
 
 The preview is view-only and has no audio. It supports one viewer and one primary display at up to 720p30. Video preview uses TCP 9863.
 
+### Try Live Monitor through a relay
+
+Use a test build with your own [Muzzy relay](build.md#host-a-relay). Set `MUZZY_RELAY` to the same relay hostname on both PCs before starting Muzzy.
+
+1. Start pairing on the host. Select **Copy invitation** once its relay is ready and send the invitation privately to the viewer. It contains the one-time PIN.
+2. On the viewer, paste it into **PIN or invitation** in **Join session** and select **Connect**. Muzzy tries the local address from the invitation first when present.
+3. On the host, select **Allow screen sharing**. On the viewer, select **Watch screen**. The status shows whether the preview uses LAN or the relay.
+
+The relay carries encrypted Live Monitor sessions when the local path is blocked. Cursor control and SRT streaming use their existing network paths.
+
 ## Share a mouse and keyboard
 
 1. In the host's **Devices** tab, add slots as needed and drag the cards to arrange them.

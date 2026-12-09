@@ -12,6 +12,8 @@ mod network;
 #[cfg(feature = "gui")]
 mod pairing;
 #[cfg(feature = "gui")]
+mod relay;
+#[cfg(feature = "gui")]
 mod update;
 
 #[cfg(feature = "gui")]

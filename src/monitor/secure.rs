@@ -3,10 +3,7 @@ use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::AeadInPlace};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
-use std::{
-    io::{Read, Write},
-    net::TcpStream,
-};
+use std::io::{Read, Write};
 
 pub(crate) type Secret = [u8; 32];
 const MAX_PACKET: usize = 1024 * 1024;
@@ -19,7 +16,7 @@ pub(crate) enum Request {
     Resume,
 }
 
-pub(crate) fn begin(stream: &mut TcpStream, request: Request) -> Result<()> {
+pub(crate) fn begin(stream: &mut (impl Read + Write), request: Request) -> Result<()> {
     stream.write_all(VERSION)?;
     stream.write_all(&[match request {
         Request::Pair => 1,
@@ -28,7 +25,7 @@ pub(crate) fn begin(stream: &mut TcpStream, request: Request) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn request(stream: &mut TcpStream) -> Result<Request> {
+pub(crate) fn request(stream: &mut (impl Read + Write)) -> Result<Request> {
     let mut message = [0; 5];
     stream.read_exact(&mut message)?;
     match (&message[..4], message[4]) {
@@ -38,7 +35,11 @@ pub(crate) fn request(stream: &mut TcpStream) -> Result<Request> {
     }
 }
 
-pub(crate) fn pair(stream: &mut TcpStream, pin: &str, host: bool) -> Result<(Channel, Secret)> {
+pub(crate) fn pair(
+    stream: &mut (impl Read + Write),
+    pin: &str,
+    host: bool,
+) -> Result<(Channel, Secret)> {
     let password = Password::new(pin.as_bytes());
     let viewer_id = Identity::new(b"Muzzy Live Monitor viewer v1");
     let host_id = Identity::new(b"Muzzy Live Monitor host v1");
@@ -58,7 +59,11 @@ pub(crate) fn pair(stream: &mut TcpStream, pin: &str, host: bool) -> Result<(Cha
     Ok((channel, resume))
 }
 
-pub(crate) fn resume(stream: &mut TcpStream, secret: &Secret, host: bool) -> Result<Channel> {
+pub(crate) fn resume(
+    stream: &mut (impl Read + Write),
+    secret: &Secret,
+    host: bool,
+) -> Result<Channel> {
     let mut local = [0; 32];
     let mut remote = [0; 32];
     getrandom::fill(&mut local).map_err(|err| err.to_string())?;
@@ -102,7 +107,7 @@ pub(crate) struct Channel {
 }
 
 impl Channel {
-    fn confirm(&mut self, stream: &mut TcpStream, host: bool) -> Result<()> {
+    fn confirm(&mut self, stream: &mut (impl Read + Write), host: bool) -> Result<()> {
         if host {
             if self.read(stream)? != b"watch" {
                 return Err("Invalid viewer confirmation.".into());
@@ -119,7 +124,11 @@ impl Channel {
         }
     }
 
-    pub(crate) fn send(&mut self, stream: &mut TcpStream, bytes: &mut [u8]) -> Result<()> {
+    pub(crate) fn send(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        bytes: &mut [u8],
+    ) -> Result<()> {
         if bytes.is_empty() || bytes.len() > MAX_PACKET {
             return Err("Invalid preview packet size.".into());
         }
@@ -135,7 +144,7 @@ impl Channel {
         Ok(())
     }
 
-    pub(crate) fn read(&mut self, stream: &mut TcpStream) -> Result<Vec<u8>> {
+    pub(crate) fn read(&mut self, stream: &mut (impl Read + Write)) -> Result<Vec<u8>> {
         let mut header = [0; 4];
         stream.read_exact(&mut header)?;
         let len = u32::from_be_bytes(header) as usize;

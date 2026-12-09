@@ -2,6 +2,7 @@ use super::{ERROR, MUTED, panel, primary, title};
 use crate::{
     monitor::{self, Frame, Status},
     pairing::Peer,
+    relay::Endpoint,
 };
 use eframe::egui::{self, ColorImage, RichText};
 use std::{
@@ -41,7 +42,7 @@ impl Task {
 pub(super) struct Monitor {
     sharing: Option<Task>,
     watching: Option<Task>,
-    host_ip: String,
+    host_label: String,
     share_status: String,
     watch_status: String,
     share_error: bool,
@@ -67,9 +68,8 @@ impl Monitor {
             for event in task.status.try_iter() {
                 self.share_status = match event {
                     Status::Ready => "Ready for a paired PC to watch".into(),
-                    Status::Watching(ip) => {
-                        format!("Being watched by {ip}")
-                    }
+                    Status::Watching(Some(ip)) => format!("Being watched by {ip}"),
+                    Status::Watching(None) => "Being watched via relay".into(),
                     Status::WaitingForViewer => "Waiting for the viewer to reconnect".into(),
                     Status::Finished(error) => {
                         self.share_error = error.is_some();
@@ -85,7 +85,8 @@ impl Monitor {
         if let Some(task) = &self.watching {
             for event in task.status.try_iter() {
                 self.watch_status = match event {
-                    Status::Connected => "Connected".into(),
+                    Status::Connected { relayed: true } => "Connected via relay".into(),
+                    Status::Connected { relayed: false } => "Connected via LAN".into(),
                     Status::Reconnecting => {
                         self.texture = None;
                         "Reconnecting…".into()
@@ -127,7 +128,8 @@ impl Monitor {
         &mut self,
         ui: &mut egui::Ui,
         host_key: Option<[u8; 32]>,
-        peer: Option<Peer>,
+        peer: Option<&Peer>,
+        relay: Option<&Endpoint>,
     ) {
         if self.fullscreen && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.toggle_fullscreen(ui.ctx());
@@ -138,15 +140,15 @@ impl Monitor {
         if !self.fullscreen
             && let Some(key) = host_key
         {
-            self.sharing_panel(ui, key);
+            self.sharing_panel(ui, key, relay);
         }
         if self.watching.is_some() {
             self.preview(ui);
         } else if let Some(peer) = peer {
             panel().show(ui, |ui| {
-                ui.label(format!("Paired with {}", peer.ip));
+                ui.label(format!("Paired with {}", peer.label()));
                 if primary(ui, "Watch screen").clicked() {
-                    self.start_watching(peer);
+                    self.start_watching(peer.clone());
                 }
                 if !self.watch_status.is_empty() {
                     ui.colored_label(
@@ -160,7 +162,7 @@ impl Monitor {
         }
     }
 
-    fn sharing_panel(&mut self, ui: &mut egui::Ui, key: [u8; 32]) {
+    fn sharing_panel(&mut self, ui: &mut egui::Ui, key: [u8; 32], relay: Option<&Endpoint>) {
         panel().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -179,8 +181,9 @@ impl Monitor {
                     } else if primary(ui, "Allow screen sharing").clicked() {
                         self.share_error = false;
                         self.share_status = "Starting screen sharing…".into();
+                        let relay = relay.cloned();
                         self.sharing = Some(Task::start(move |stop, status| {
-                            monitor::share(&key, stop, status)
+                            monitor::share(&key, relay, stop, status)
                         }));
                     }
                 });
@@ -211,7 +214,7 @@ impl Monitor {
 
     fn preview(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&self.host_ip).strong());
+            ui.label(RichText::new(&self.host_label).strong());
             ui.colored_label(MUTED, &self.watch_status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Stop watching").clicked() {
@@ -254,7 +257,7 @@ impl Monitor {
         if self.watching.is_some() {
             return;
         }
-        self.host_ip = peer.ip.to_string();
+        self.host_label = format!("Paired with {}", peer.label());
         self.watch_error = false;
         self.watch_status = "Connecting…".into();
         let frame = self.frame.clone();

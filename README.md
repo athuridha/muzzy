@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/athuridha/muzzy/releases/latest"><strong>Download for Windows x64</strong></a> ·
   <a href="#features">Features</a> ·
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a>
@@ -28,7 +29,7 @@ Muzzy streams gameplay and desktop audio between Windows PCs on the same network
 
 ## Install
 
-1. Run the Muzzy Windows x64 installer on each PC you want to control or use as a capture source. It includes the media engine and installs for your Windows account without administrator access.
+1. [Download the Windows x64 installer](https://github.com/athuridha/muzzy/releases/latest) and run it on each PC you want to control or use as a capture source. It includes the media engine and installs for your Windows account without administrator access.
 2. Open **Muzzy** from the Start menu. Connect your PCs to the same local network.
 
 ## Quick start

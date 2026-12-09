@@ -9,7 +9,7 @@ The build is distributed under GPL version 3 or later. See LICENSE
 and the third-party notices in licenses. The bundled GCC runtime is
 covered by the GCC Runtime Library Exception.
 
-The companion Muzzy-0.3.2-media-source.zip contains the FFmpeg source,
+The companion Muzzy-0.1.0-media-source.zip contains the FFmpeg source,
 the media library source packages, and the configure script used for
 this build. The upstream FFmpeg release is also available at
 https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz

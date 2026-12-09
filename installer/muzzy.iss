@@ -2,7 +2,7 @@
   #define PayloadDir "..\..\muzzy-package-minimal"
 #endif
 
-#define AppVersion "0.3.3"
+#define AppVersion "0.1.0"
 
 [Setup]
 AppId={{60680536-4AE4-4BDF-A731-C964C58EE5B2}

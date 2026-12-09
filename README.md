@@ -25,3 +25,7 @@ Jalankan installer Windows x64, lalu buka **Muzzy** dari menu Start. Hubungkan p
 4. Dari PC penerima, jalankan siaran ke platform pilihan lo. Gunakan profil **Hemat** jika streaming tersendat di Wi-Fi.
 
 Untuk game yang mengunci kursor saat fullscreen, coba mode **Borderless** atau **Windowed** agar kursor bisa pindah layar.
+
+## Kontributor
+
+[@athuridha](https://github.com/athuridha)

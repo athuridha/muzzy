@@ -1,10 +1,14 @@
+mod monitor;
 mod studio;
+mod updates;
 use crate::layout::{CAPACITY, Shared};
-use crate::{Encoder, Preset, Send, StreamEvent, audio, kvm, receiver_url, run};
+use crate::network::discovery::Scanner;
+use crate::pairing::{self, Peer};
+use crate::{Encoder, Preset, Send, StreamEvent, audio, kvm, network, receiver_url, run};
 use eframe::egui::{self, Color32, ComboBox, RichText, TextEdit};
 use std::{
     collections::VecDeque,
-    net::{Ipv4Addr, UdpSocket},
+    net::Ipv4Addr,
     path::PathBuf,
     sync::{
         Arc,
@@ -12,7 +16,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
@@ -85,6 +89,7 @@ pub fn open() -> eframe::Result<()> {
 enum Tab {
     Video,
     Control,
+    Monitor,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
@@ -125,11 +130,20 @@ struct App {
     layout_warning: Option<String>,
     mark: Option<egui::TextureHandle>,
     pair_key: String,
+    host_link: Option<pairing::Host>,
+    host_key: Option<[u8; 32]>,
+    peer: Option<Peer>,
+    pair_job: Option<mpsc::Receiver<std::result::Result<Peer, String>>>,
     show_key: bool,
     edges: Arc<AtomicBool>,
     closing: bool,
     copied: &'static str,
-    own_ip: String,
+    addresses: Vec<network::Address>,
+    selected_ip: Option<Ipv4Addr>,
+    address_refresh: Option<Instant>,
+    control_scanner: Option<Scanner>,
+    monitor: monitor::Monitor,
+    updates: updates::Updates,
 }
 
 impl App {
@@ -172,16 +186,42 @@ impl App {
             layout_warning: None,
             mark: None,
             pair_key: String::new(),
+            host_link: None,
+            host_key: None,
+            peer: None,
+            pair_job: None,
             show_key: false,
             edges: Arc::new(AtomicBool::new(true)),
             closing: false,
             copied: "",
-            own_ip: local_ip()
-                .unwrap_or_else(|| "Run ipconfig to find this PC's IPv4 address".into()),
+            addresses: Vec::new(),
+            selected_ip: None,
+            address_refresh: None,
+            control_scanner: None,
+            monitor: monitor::Monitor::default(),
+            updates: updates::Updates::default(),
         }
     }
 
     fn poll(&mut self) {
+        if let Some(response) = &self.pair_job
+            && let Ok(result) = response.try_recv()
+        {
+            self.pair_job = None;
+            match result {
+                Ok(peer) => {
+                    self.peer = Some(peer);
+                    self.pair_key.clear();
+                    self.show_key = false;
+                    self.control_status = format!("Paired with {}", peer.ip);
+                }
+                Err(err) => {
+                    self.control_error = true;
+                    self.control_status = err;
+                }
+            }
+        }
+
         if let Some((_, receiver)) = &self.stream {
             let mut finished = false;
             for event in receiver.try_iter() {
@@ -230,8 +270,9 @@ impl App {
                 self.control = None;
                 self.online.clear();
                 if self.host {
-                    self.pair_key.clear();
-                    self.show_key = false;
+                    self.host_link = None;
+                    self.host_key = None;
+                    self.monitor.stop_sharing();
                 }
             }
         }
@@ -293,20 +334,43 @@ impl App {
         self.stream = Some((stop, rx));
     }
 
+    fn connect_device(&mut self) {
+        self.control_error = true;
+        let Some(ip) = Self::parse_ip(&self.host_ip) else {
+            self.control_status = "Select a host or enter its IPv4 address.".into();
+            return;
+        };
+        let pin = self.pair_key.trim();
+        if pin.len() != 6 || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
+            self.control_status = "Enter the six-digit PIN shown on the host.".into();
+            return;
+        }
+        let pin = pin.to_owned();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let result = pairing::connect(ip, &pin).map_err(|err| err.to_string());
+            let _ = tx.send(result);
+        });
+        self.pair_job = Some(rx);
+        self.control_error = false;
+        self.control_status = "Pairing with device…".into();
+    }
+
     fn start_control(&mut self) {
         self.control_error = false;
+        let stop = Arc::new(AtomicBool::new(false));
         let (role, key) = match (|| -> crate::Result<_> {
-            let role = if self.host {
-                kvm::Role::Host
+            if self.host {
+                let key = kvm::new_key()?;
+                let key = kvm::parse_key(&key)?;
+                self.host_link = Some(pairing::Host::start(key, stop.clone())?);
+                self.host_key = Some(key);
+                self.address_refresh = None;
+                Ok((kvm::Role::Host, key))
             } else {
-                let address = Self::parse_ip(&self.host_ip)
-                    .ok_or("Enter the host's IPv4 address, such as 192.168.1.10.")?;
-                kvm::Role::Join(address, self.slot)
-            };
-            if self.host && self.pair_key.is_empty() {
-                self.pair_key = kvm::new_key()?;
+                let peer = self.peer.ok_or("Pair with a host first.")?;
+                Ok((kvm::Role::Join(peer.ip, self.slot), peer.key))
             }
-            Ok((role, kvm::parse_key(&self.pair_key)?))
         })() {
             Ok(values) => values,
             Err(err) => {
@@ -316,15 +380,20 @@ impl App {
             }
         };
         let (tx, rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
         let worker = Arc::clone(&stop);
         let edges = Arc::clone(&self.edges);
         let grid = self.layout.clone();
         thread::spawn(move || {
-            let result = kvm::run(role, key, grid, worker, edges, tx.clone());
+            let result = kvm::run(role, key, grid, worker.clone(), edges, tx.clone());
+            worker.store(true, Ordering::Relaxed);
             let _ = tx.send(kvm::Event::Done(result.err().map(|err| err.to_string())));
         });
-        self.control_status = "Starting pairing…".into();
+        self.control_status = if self.host {
+            "Starting host session…"
+        } else {
+            "Enabling control…"
+        }
+        .into();
         self.control = Some((stop, rx));
     }
 
@@ -354,6 +423,12 @@ impl App {
         );
         if !self.video_detail.is_empty() {
             ui.small(&self.video_detail);
+        }
+        if let Some(peer) = self.peer
+            && self.stream.is_none()
+            && ui.button("Use paired PC as receiver").clicked()
+        {
+            self.ip = peer.ip.to_string();
         }
         ui.add_space(4.);
         panel().show(ui, |ui| {
@@ -516,36 +591,82 @@ impl App {
 
     fn control_panel(&mut self, ui: &mut egui::Ui) {
         let connected = self.control.is_some();
-        if self.host {
-            self.arrangement(ui);
-        } else {
-            title(ui, "Join session");
-            ui.colored_label(MUTED, "Enter the pairing details from the host.");
-        }
+        ui.horizontal(|ui| {
+            title(ui, "Devices");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(!connected && self.pair_job.is_none(), |ui| {
+                    let before = self.host;
+                    ui.selectable_value(&mut self.host, false, "Join session");
+                    ui.selectable_value(&mut self.host, true, "Host session");
+                    if self.host != before {
+                        self.pair_key.clear();
+                        self.show_key = false;
+                        self.copied = "";
+                        self.control_error = false;
+                        self.control_status = "Not connected".into();
+                    }
+                });
+            });
+        });
         ui.add_space(5.);
         panel().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if !self.host {
-                ui.add_enabled_ui(!connected, |ui| {
-                    ui.columns(2, |cols| {
-                        let left = &mut cols[0];
-                        let label = left.label("Host IP").id;
-                        left.add(
+            if !self.host && self.peer.is_none() {
+                ui.add_enabled_ui(self.pair_job.is_none(), |ui| {
+                    discovered_host(ui, &mut self.control_scanner, &mut self.host_ip);
+                    ui.horizontal_wrapped(|ui| {
+                        let address = ui.label("Host IP").id;
+                        ui.add(
                             TextEdit::singleline(&mut self.host_ip)
-                                .desired_width(f32::INFINITY)
-                                .min_size(egui::vec2(0., 27.))
-                                .vertical_align(egui::Align::Center)
-                                .hint_text(RichText::new("192.168.1.10").color(MUTED)),
+                                .desired_width(120.)
+                                .hint_text("192.168.1.10"),
                         )
-                        .labelled_by(label);
-                        let right = &mut cols[1];
-                        let label = right.label("Screen number").id;
-                        right
-                            .add(egui::DragValue::new(&mut self.slot).range(2..=CAPACITY as i32))
+                        .labelled_by(address);
+                        let pin = ui.label("PIN").id;
+                        ui.add(
+                            TextEdit::singleline(&mut self.pair_key)
+                                .password(!self.show_key)
+                                .desired_width(75.),
+                        )
+                        .labelled_by(pin);
+                        ui.checkbox(&mut self.show_key, "Show");
+                        if primary(ui, "Connect").clicked() {
+                            self.connect_device();
+                        }
+                    });
+                });
+                ui.colored_label(
+                    if self.control_error { ERROR } else { MUTED },
+                    &self.control_status,
+                );
+                return;
+            }
+            if !self.host
+                && let Some(peer) = self.peer
+            {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Paired with {}", peer.ip));
+                    if ui.button("Watch screen").clicked() {
+                        self.monitor.start_watching(peer);
+                        self.tab = Tab::Monitor;
+                    }
+                    if ui.button("Disconnect device").clicked() {
+                        if let Some((stop, _)) = &self.control {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                        self.monitor.stop_watching();
+                        self.peer = None;
+                        self.control_status = "Not connected".into();
+                        self.control_error = false;
+                    }
+                });
+                ui.add_enabled_ui(!connected, |ui| {
+                    ui.horizontal(|ui| {
+                        let label = ui.label("Screen number").id;
+                        ui.add(egui::DragValue::new(&mut self.slot).range(2..=CAPACITY as i32))
                             .labelled_by(label);
                     });
                 });
-                self.pairing_code(ui, connected);
                 ui.separator();
             }
             ui.horizontal(|ui| {
@@ -570,6 +691,9 @@ impl App {
                     if let Some((stop, _)) = &self.control {
                         if ui.button("Disconnect").clicked() {
                             stop.store(true, Ordering::Relaxed);
+                            if self.host {
+                                self.monitor.stop_sharing();
+                            }
                             self.control_status = "Disconnecting…".into();
                         }
                     } else if primary(
@@ -577,7 +701,7 @@ impl App {
                         if self.host {
                             "Start pairing"
                         } else {
-                            "Connect"
+                            "Enable control"
                         },
                     )
                     .clicked()
@@ -593,41 +717,72 @@ impl App {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Host IP");
-                    ui.monospace(&self.own_ip);
-                    if ui.button("Copy IP").clicked() {
-                        ui.ctx().copy_text(self.own_ip.clone());
-                        self.copied = "IP copied";
+                    if let Some(address) = self
+                        .addresses
+                        .iter()
+                        .find(|address| Some(address.ip) == self.selected_ip)
+                    {
+                        ComboBox::from_id_salt("host-address")
+                            .width(190.)
+                            .truncate()
+                            .selected_text(format!("{} · {}", address.ip, address.name))
+                            .show_ui(ui, |ui| {
+                                for address in &self.addresses {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.selected_ip,
+                                            Some(address.ip),
+                                            format!("{} · {}", address.ip, address.name),
+                                        )
+                                        .changed()
+                                    {
+                                        self.copied = "";
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(
+                                "Choose the Wi-Fi or Ethernet network shared by both PCs.",
+                            );
+                        if ui.button("Copy IP").clicked()
+                            && let Some(ip) = self.selected_ip
+                        {
+                            ui.ctx().copy_text(ip.to_string());
+                            self.copied = "IP copied";
+                        }
+                    } else {
+                        ui.small("Connect to Wi-Fi or Ethernet to get a host IP.");
                     }
                     if self.copied == "IP copied" {
                         ui.small(self.copied);
                     }
                 });
-                self.pairing_code(ui, connected);
+                if let Some(host) = &self.host_link {
+                    let invite = host.pin();
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some((pin, seconds)) = invite {
+                            ui.label("Pairing PIN");
+                            ui.label(RichText::new(pin).monospace().size(18.).color(ACCENT));
+                            ui.small(format!("Expires in {seconds} s"));
+                        } else {
+                            ui.small("Create a PIN to connect another PC.");
+                        }
+                        if ui.button("New PIN").clicked()
+                            && let Err(err) = host.new_pin()
+                        {
+                            self.control_error = true;
+                            self.control_status = err.to_string();
+                        }
+                    });
+                    if !host.discovery {
+                        ui.small("Discovery is unavailable. Connect by IP.");
+                    }
+                }
             }
         });
-    }
-
-    fn pairing_code(&mut self, ui: &mut egui::Ui, connected: bool) {
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Pairing code").id;
-            ui.add_enabled(
-                !self.host && !connected,
-                TextEdit::singleline(&mut self.pair_key)
-                    .desired_width((ui.available_width() - 155.).clamp(100., 260.))
-                    .password(!self.show_key)
-                    .min_size(egui::vec2(0., 27.))
-                    .vertical_align(egui::Align::Center)
-                    .hint_text(RichText::new("Paste the host's code").color(MUTED)),
-            )
-            .labelled_by(label);
-            ui.checkbox(&mut self.show_key, "Show");
-            if self.host && ui.button("Copy code").clicked() {
-                ui.ctx().copy_text(self.pair_key.clone());
-                self.copied = "Code copied";
-            }
-        });
-        if self.copied == "Code copied" {
-            ui.small(self.copied);
+        if self.host {
+            ui.add_space(5.);
+            self.arrangement(ui);
         }
     }
 }
@@ -635,7 +790,30 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll();
-        let busy = self.stream.is_some() || self.control.is_some();
+        self.monitor.poll(ctx);
+        self.updates.poll(ctx);
+        if (self.host && self.control.is_some() || self.tab == Tab::Monitor)
+            && self
+                .address_refresh
+                .is_none_or(|time| time.elapsed() >= Duration::from_secs(3))
+        {
+            self.addresses = network::addresses();
+            self.address_refresh = Some(Instant::now());
+            if !self
+                .addresses
+                .iter()
+                .any(|address| Some(address.ip) == self.selected_ip)
+            {
+                self.selected_ip = self.addresses.first().map(|address| address.ip);
+                if self.copied == "IP copied" {
+                    self.copied = "";
+                }
+            }
+        }
+        let busy = self.stream.is_some()
+            || self.control.is_some()
+            || self.monitor.busy()
+            || self.pair_job.is_some();
         if ctx.input(|input| input.viewport().close_requested()) && busy {
             self.closing = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -645,6 +823,7 @@ impl eframe::App for App {
             if let Some((stop, _)) = &self.control {
                 stop.store(true, Ordering::Relaxed);
             }
+            self.monitor.stop();
         }
         if self.closing && !busy {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -676,28 +855,25 @@ impl eframe::App for App {
                         .show(ui, |ui| {
                             ui.image((mark, egui::vec2(34., 34.)));
                         });
-                    ui.label(RichText::new("muzzy").size(22.).strong().color(INK));
+                    self.updates.menu(ui);
                     let tab_width = 85.;
                     ui.add_space(
                         (ui.available_width() - 3. * tab_width - 3. * ui.spacing().item_spacing.x)
                             .max(0.),
                     );
-                    for (tab, host, name) in [
-                        (Tab::Control, true, "Host session"),
-                        (Tab::Control, false, "Join session"),
-                        (Tab::Video, false, "Streaming"),
+                    for (tab, name) in [
+                        (Tab::Control, "Devices"),
+                        (Tab::Video, "Streaming"),
+                        (Tab::Monitor, "Live Monitor"),
                     ] {
-                        let selected = self.tab == tab && (tab == Tab::Video || host == self.host);
-                        let enabled =
-                            tab == Tab::Video || self.control.is_none() || host == self.host;
-                        let active = if tab == Tab::Video {
-                            self.live
-                        } else {
-                            self.control.is_some() && host == self.host
+                        let selected = self.tab == tab;
+                        let active = match tab {
+                            Tab::Video => self.live,
+                            Tab::Monitor => self.monitor.busy(),
+                            Tab::Control => self.control.is_some() || self.peer.is_some(),
                         };
                         let text = RichText::new(name).color(if selected { ACCENT } else { MUTED });
-                        let button = ui.add_enabled(
-                            enabled,
+                        let button = ui.add(
                             egui::Button::new(text)
                                 .selected(selected)
                                 .min_size(egui::vec2(tab_width, 29.))
@@ -725,12 +901,8 @@ impl eframe::App for App {
                             );
                         }
                         if button.clicked() {
-                            if tab == Tab::Control && self.host != host {
-                                self.host = host;
-                                self.pair_key.clear();
-                                self.show_key = false;
-                                self.control_error = false;
-                                self.control_status = "Not connected".into();
+                            if self.tab == Tab::Monitor && tab != Tab::Monitor {
+                                self.monitor.leave(ctx);
                             }
                             self.tab = tab;
                             self.copied = "";
@@ -762,6 +934,7 @@ impl eframe::App for App {
                     });
                 });
         }
+        self.updates.banner(ctx, busy || self.closing);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::central_panel(&ctx.style())
@@ -770,16 +943,22 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!self.closing, |ui| {
                     egui::ScrollArea::vertical()
-                        .id_salt(("content", self.tab == Tab::Video, self.host))
+                        .id_salt(("content", self.tab as u8, self.host))
                         .auto_shrink([false, false])
                         .show(ui, |ui| match self.tab {
                             Tab::Video => self.video_panel(ui),
                             Tab::Control => self.control_panel(ui),
+                            Tab::Monitor => self.monitor.panel(ui, self.host_key, self.peer),
                         });
                 });
             });
         if busy {
-            ctx.request_repaint_after(Duration::from_millis(70));
+            let interval = if self.tab == Tab::Monitor && self.monitor.busy() {
+                33
+            } else {
+                70
+            };
+            ctx.request_repaint_after(Duration::from_millis(interval));
         }
     }
 }
@@ -790,6 +969,46 @@ fn panel() -> egui::Frame {
         .stroke(egui::Stroke::new(1.0_f32, LINE))
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(13, 10))
+}
+
+fn discovered_host(ui: &mut egui::Ui, scanner: &mut Option<Scanner>, host_ip: &mut String) {
+    if scanner.is_none() {
+        *scanner = Scanner::new().ok();
+    }
+    if let Some(scanner) = scanner {
+        scanner.poll();
+        if scanner.peers.is_empty() {
+            ui.colored_label(MUTED, "Looking for hosts on your local network…");
+        } else {
+            let selected = scanner
+                .peers
+                .iter()
+                .find(|(ip, _)| **ip == host_ip.parse().unwrap_or(Ipv4Addr::UNSPECIFIED));
+            ComboBox::from_id_salt("discovered-host")
+                .width(220.)
+                .selected_text(selected.map_or_else(
+                    || "Select a discovered PC".into(),
+                    |(ip, peer)| format!("{} · {ip}", peer.name),
+                ))
+                .show_ui(ui, |ui| {
+                    for (ip, peer) in &scanner.peers {
+                        let address = ip.to_string();
+                        if ui
+                            .selectable_label(*host_ip == address, format!("{} · {ip}", peer.name))
+                            .clicked()
+                        {
+                            *host_ip = address;
+                        }
+                    }
+                });
+        }
+    } else {
+        ui.colored_label(
+            MUTED,
+            "Discovery is unavailable. Enter the host IP manually.",
+        );
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(250));
 }
 
 fn title(ui: &mut egui::Ui, text: &str) {
@@ -843,12 +1062,6 @@ fn encoder_name(encoder: Encoder) -> &'static str {
     }
 }
 
-fn local_ip() -> Option<String> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:9").ok()?;
-    Some(socket.local_addr().ok()?.ip().to_string())
-}
-
 fn window_titles() -> Vec<String> {
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> windows_sys::core::BOOL {
         unsafe {
@@ -879,6 +1092,7 @@ fn window_titles() -> Vec<String> {
 mod tests {
     use super::*;
     use std::{
+        net::UdpSocket,
         process::{Command, Stdio},
         time::Instant,
     };

@@ -5,6 +5,14 @@ mod gui;
 mod kvm;
 #[cfg(feature = "gui")]
 mod layout;
+#[cfg(feature = "gui")]
+mod monitor;
+#[cfg(feature = "gui")]
+mod network;
+#[cfg(feature = "gui")]
+mod pairing;
+#[cfg(feature = "gui")]
+mod update;
 
 #[cfg(feature = "gui")]
 pub use gui::open;

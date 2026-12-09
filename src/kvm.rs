@@ -195,8 +195,11 @@ pub fn run(
     match role {
         Role::Host => hub::host(key, layout, stop, edges, events),
         Role::Join(ip, id) => {
-            let mut stream = TcpStream::connect_timeout(&SocketAddr::from((ip, PORT)), TIMEOUT)?;
-            let (mut tx, mut rx, _) = handshake(&mut stream, &key, false, false)?;
+            let target = SocketAddr::from((ip, PORT));
+            let mut stream = TcpStream::connect_timeout(&target, Duration::from_secs(5))
+                .map_err(|err| format!("Could not reach {target}. Check the current host IP, Start pairing, and the shared local network. ({err})"))?;
+            let (mut tx, mut rx, _) = handshake(&mut stream, &key, false, false)
+                .map_err(|err| format!("Reached {target}, but pairing failed. Copy the current pairing code from the host. ({err})"))?;
             tx.send(&mut stream, Packet(CLAIM, id, 0, 0))?;
             let first = rx
                 .read(&mut stream)

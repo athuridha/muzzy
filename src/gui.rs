@@ -155,13 +155,13 @@ impl App {
             audio: 1,
             ffmpeg,
             stream: None,
-            video_status: "Siap kirim".into(),
+            video_status: "Ready to stream".into(),
             video_detail: String::new(),
             video_error: false,
             live: false,
             log: VecDeque::new(),
             control: None,
-            control_status: "Belum terhubung".into(),
+            control_status: "Not connected".into(),
             control_error: false,
             host: true,
             layout: Arc::new(std::sync::Mutex::new(studio::load_layout())),
@@ -176,7 +176,8 @@ impl App {
             edges: Arc::new(AtomicBool::new(true)),
             closing: false,
             copied: "",
-            own_ip: local_ip().unwrap_or_else(|| "Lihat IPv4 lewat ipconfig".into()),
+            own_ip: local_ip()
+                .unwrap_or_else(|| "Run ipconfig to find this PC's IPv4 address".into()),
         }
     }
 
@@ -191,7 +192,7 @@ impl App {
                     }
                     StreamEvent::Detail(detail) => self.video_detail = detail,
                     StreamEvent::Live(stats) => {
-                        self.video_status = format!("Sedang mengirim · {stats}");
+                        self.video_status = format!("Streaming · {stats}");
                         self.live = true;
                     }
                     StreamEvent::Log(line) => {
@@ -202,7 +203,7 @@ impl App {
                     }
                     StreamEvent::Done(error) => {
                         self.video_error = error.is_some();
-                        self.video_status = error.unwrap_or_else(|| "Kirim berhenti".into());
+                        self.video_status = error.unwrap_or_else(|| "Stream stopped".into());
                         self.live = false;
                         finished = true;
                     }
@@ -220,7 +221,7 @@ impl App {
                     kvm::Event::Status(status) => self.control_status = status,
                     kvm::Event::Done(error) => {
                         self.control_error = error.is_some();
-                        self.control_status = error.unwrap_or_else(|| "Kontrol berhenti".into());
+                        self.control_status = error.unwrap_or_else(|| "Control stopped".into());
                         finished = true;
                     }
                 }
@@ -247,24 +248,25 @@ impl App {
         let ip = match Self::parse_ip(&self.ip) {
             Some(ip) => ip,
             None => {
-                self.video_status = "Masukkan IPv4 penerima, misalnya 192.168.1.10.".into();
+                self.video_status =
+                    "Enter the receiver's IPv4 address, such as 192.168.1.10.".into();
                 self.video_error = true;
                 return;
             }
         };
         if self.source == Source::Window && self.window.is_empty() {
-            self.video_status = "Pilih jendela yang mau dikirim.".into();
+            self.video_status = "Choose a window to stream.".into();
             self.video_error = true;
             return;
         }
         let args = Send {
-            tujuan: ip,
+            receiver: ip,
             port: self.port,
-            profil: self.preset,
+            preset: self.preset,
             encoder: self.encoder,
-            jendela: (self.source == Source::Window).then(|| self.window.clone()),
-            layar: None,
-            perangkat: if self.source == Source::Test {
+            window: (self.source == Source::Window).then(|| self.window.clone()),
+            screen: None,
+            audio_device: if self.source == Source::Test {
                 None
             } else {
                 self.audio
@@ -272,10 +274,10 @@ impl App {
                     .filter(|n| *n > 0)
                     .map(|n| n as u16)
             },
-            tanpa_audio: self.audio == 0,
-            kursor: self.cursor && self.source != Source::Test,
-            tes: self.source == Source::Test,
-            sekali: false,
+            no_audio: self.audio == 0,
+            cursor: self.cursor && self.source != Source::Test,
+            test: self.source == Source::Test,
+            once: false,
         };
         let ffmpeg = self.ffmpeg.clone();
         let (tx, rx) = mpsc::sync_channel(128);
@@ -285,7 +287,7 @@ impl App {
             let result = run(&ffmpeg, args, worker, Some(tx.clone()));
             let _ = tx.send(StreamEvent::Done(result.err().map(|err| err.to_string())));
         });
-        self.video_status = "Menyiapkan capture…".into();
+        self.video_status = "Starting capture…".into();
         self.video_detail.clear();
         self.log.clear();
         self.stream = Some((stop, rx));
@@ -298,7 +300,7 @@ impl App {
                 kvm::Role::Host
             } else {
                 let address = Self::parse_ip(&self.host_ip)
-                    .ok_or("Masukkan IPv4 pengelola, misalnya 192.168.1.10.")?;
+                    .ok_or("Enter the host's IPv4 address, such as 192.168.1.10.")?;
                 kvm::Role::Join(address, self.slot)
             };
             if self.host && self.pair_key.is_empty() {
@@ -322,20 +324,20 @@ impl App {
             let result = kvm::run(role, key, grid, worker, edges, tx.clone());
             let _ = tx.send(kvm::Event::Done(result.err().map(|err| err.to_string())));
         });
-        self.control_status = "Menyiapkan pairing…".into();
+        self.control_status = "Starting pairing…".into();
         self.control = Some((stop, rx));
     }
 
     fn video_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            title(ui, "Streaming ke OBS");
+            title(ui, "Stream over SRT");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some((stop, _)) = &self.stream {
-                    if ui.button("Hentikan kirim").clicked() {
+                    if ui.button("Stop stream").clicked() {
                         stop.store(true, Ordering::Relaxed);
-                        self.video_status = "Menghentikan capture…".into();
+                        self.video_status = "Stopping capture…".into();
                     }
-                } else if primary(ui, "Mulai kirim").clicked() {
+                } else if primary(ui, "Start stream").clicked() {
                     self.start_video();
                 }
             });
@@ -359,7 +361,7 @@ impl App {
             ui.add_enabled_ui(self.stream.is_none(), |ui| {
                 ui.columns(2, |cols| {
                     let left = &mut cols[0];
-                    let label = left.label("IP penerima").id;
+                    let label = left.label("Receiver IP").id;
                     left.add(
                         TextEdit::singleline(&mut self.ip)
                             .desired_width(f32::INFINITY)
@@ -369,12 +371,12 @@ impl App {
                     )
                     .labelled_by(label);
                     let right = &mut cols[1];
-                    right.label("Profil");
+                    right.label("Preset");
                     ComboBox::from_id_salt("video_profile")
                         .width(right.available_width())
                         .selected_text(preset_name(self.preset))
                         .show_ui(right, |ui| {
-                            for preset in [Preset::Hemat, Preset::Wifi, Preset::Lan] {
+                            for preset in [Preset::Economy, Preset::Wifi, Preset::Lan] {
                                 ui.selectable_value(&mut self.preset, preset, preset_name(preset));
                             }
                         });
@@ -382,7 +384,7 @@ impl App {
                 ui.add_space(2.);
                 ui.columns(2, |cols| {
                     let left = &mut cols[0];
-                    left.label("Sumber");
+                    left.label("Source");
                     let before = self.source;
                     ComboBox::from_id_salt("capture")
                         .width(left.available_width())
@@ -402,11 +404,11 @@ impl App {
                         .truncate()
                         .selected_text(self.audio_name())
                         .show_ui(right, |ui| {
-                            ui.selectable_value(&mut self.audio, 0, "Tanpa audio");
+                            ui.selectable_value(&mut self.audio, 0, "No audio");
                             if self.source == Source::Test {
-                                ui.selectable_value(&mut self.audio, 1, "Nada tes 440 Hz");
+                                ui.selectable_value(&mut self.audio, 1, "440 Hz test tone");
                             } else {
-                                ui.selectable_value(&mut self.audio, 1, "Output default Windows");
+                                ui.selectable_value(&mut self.audio, 1, "Windows default output");
                                 for (index, name) in self.devices.iter().enumerate() {
                                     ui.selectable_value(&mut self.audio, index + 2, name);
                                 }
@@ -415,12 +417,12 @@ impl App {
                 });
                 if self.source == Source::Window {
                     ui.horizontal(|ui| {
-                        ui.label("Jendela game");
+                        ui.label("Game window");
                         ComboBox::from_id_salt("game_window")
                             .width((ui.available_width() - 90.).max(110.))
                             .truncate()
                             .selected_text(if self.window.is_empty() {
-                                "Pilih jendela"
+                                "Choose a window"
                             } else {
                                 &self.window
                             })
@@ -429,7 +431,7 @@ impl App {
                                     ui.selectable_value(&mut self.window, name.clone(), name);
                                 }
                             });
-                        if ui.button("Segarkan").clicked() {
+                        if ui.button("Refresh").clicked() {
                             self.windows = window_titles();
                             if !self.windows.contains(&self.window) {
                                 self.window.clear();
@@ -438,9 +440,9 @@ impl App {
                     });
                 }
                 ui.separator();
-                ui.collapsing("Pengaturan lanjutan", |ui| {
+                ui.collapsing("Advanced settings", |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let port_label = ui.label("Port UDP").id;
+                        let port_label = ui.label("UDP port").id;
                         ui.add(egui::DragValue::new(&mut self.port).range(1..=65535))
                             .labelled_by(port_label);
                         ui.label("Encoder");
@@ -464,20 +466,20 @@ impl App {
                             });
                     });
                     if self.source != Source::Test {
-                        ui.checkbox(&mut self.cursor, "Sertakan kursor di video");
+                        ui.checkbox(&mut self.cursor, "Include cursor in video");
                     }
                 });
             });
         });
         ui.add_space(4.);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Input OBS").size(16.).strong());
+            ui.label(RichText::new("Receiver URL").size(16.).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Salin URL").clicked() {
+                if ui.button("Copy URL").clicked() {
                     ui.ctx().copy_text(receiver_url(self.port, self.preset));
-                    self.copied = "URL disalin";
+                    self.copied = "URL copied";
                 }
-                if self.copied == "URL disalin" {
+                if self.copied == "URL copied" {
                     ui.small(self.copied);
                 }
             });
@@ -489,10 +491,10 @@ impl App {
         );
         ui.colored_label(
             MUTED,
-            "Media Source di penerima · matikan Local File · format mpegts",
+            "Use as an SRT input. In OBS, choose Media Source and turn off Local File.",
         );
         if !self.log.is_empty() {
-            ui.collapsing("Log FFmpeg", |ui| {
+            ui.collapsing("FFmpeg log", |ui| {
                 for line in &self.log {
                     ui.label(RichText::new(line).monospace().small());
                 }
@@ -502,13 +504,13 @@ impl App {
 
     fn audio_name(&self) -> &str {
         match self.audio {
-            0 => "Tanpa audio",
-            _ if self.source == Source::Test => "Nada tes 440 Hz",
-            1 => "Output default Windows",
+            0 => "No audio",
+            _ if self.source == Source::Test => "440 Hz test tone",
+            1 => "Windows default output",
             n => self
                 .devices
                 .get(n - 2)
-                .map_or("Output default Windows", String::as_str),
+                .map_or("Windows default output", String::as_str),
         }
     }
 
@@ -517,8 +519,8 @@ impl App {
         if self.host {
             self.arrangement(ui);
         } else {
-            title(ui, "Gabung sesi");
-            ui.colored_label(MUTED, "Masukkan detail pairing dari perangkat pengelola.");
+            title(ui, "Join session");
+            ui.colored_label(MUTED, "Enter the pairing details from the host.");
         }
         ui.add_space(5.);
         panel().show(ui, |ui| {
@@ -527,7 +529,7 @@ impl App {
                 ui.add_enabled_ui(!connected, |ui| {
                     ui.columns(2, |cols| {
                         let left = &mut cols[0];
-                        let label = left.label("IP pengelola").id;
+                        let label = left.label("Host IP").id;
                         left.add(
                             TextEdit::singleline(&mut self.host_ip)
                                 .desired_width(f32::INFINITY)
@@ -537,7 +539,7 @@ impl App {
                         )
                         .labelled_by(label);
                         let right = &mut cols[1];
-                        let label = right.label("Nomor layar").id;
+                        let label = right.label("Screen number").id;
                         right
                             .add(egui::DragValue::new(&mut self.slot).range(2..=CAPACITY as i32))
                             .labelled_by(label);
@@ -550,9 +552,9 @@ impl App {
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(if self.host {
-                            "Pairing perangkat"
+                            "Device pairing"
                         } else {
-                            "Koneksi"
+                            "Connection"
                         })
                         .size(16.)
                         .strong(),
@@ -566,16 +568,16 @@ impl App {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some((stop, _)) = &self.control {
-                        if ui.button("Putuskan kontrol").clicked() {
+                        if ui.button("Disconnect").clicked() {
                             stop.store(true, Ordering::Relaxed);
-                            self.control_status = "Memutus koneksi…".into();
+                            self.control_status = "Disconnecting…".into();
                         }
                     } else if primary(
                         ui,
                         if self.host {
-                            "Siapkan pairing"
+                            "Start pairing"
                         } else {
-                            "Hubungkan"
+                            "Connect"
                         },
                     )
                     .clicked()
@@ -590,13 +592,13 @@ impl App {
             if self.host && connected {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("IP pengelola");
+                    ui.label("Host IP");
                     ui.monospace(&self.own_ip);
-                    if ui.button("Salin IP").clicked() {
+                    if ui.button("Copy IP").clicked() {
                         ui.ctx().copy_text(self.own_ip.clone());
-                        self.copied = "IP disalin";
+                        self.copied = "IP copied";
                     }
-                    if self.copied == "IP disalin" {
+                    if self.copied == "IP copied" {
                         ui.small(self.copied);
                     }
                 });
@@ -607,7 +609,7 @@ impl App {
 
     fn pairing_code(&mut self, ui: &mut egui::Ui, connected: bool) {
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Kode pairing").id;
+            let label = ui.label("Pairing code").id;
             ui.add_enabled(
                 !self.host && !connected,
                 TextEdit::singleline(&mut self.pair_key)
@@ -615,16 +617,16 @@ impl App {
                     .password(!self.show_key)
                     .min_size(egui::vec2(0., 27.))
                     .vertical_align(egui::Align::Center)
-                    .hint_text(RichText::new("Tempel kode dari pengelola").color(MUTED)),
+                    .hint_text(RichText::new("Paste the host's code").color(MUTED)),
             )
             .labelled_by(label);
-            ui.checkbox(&mut self.show_key, "Lihat");
-            if self.host && ui.button("Salin kode").clicked() {
+            ui.checkbox(&mut self.show_key, "Show");
+            if self.host && ui.button("Copy code").clicked() {
                 ui.ctx().copy_text(self.pair_key.clone());
-                self.copied = "Kode disalin";
+                self.copied = "Code copied";
             }
         });
-        if self.copied == "Kode disalin" {
+        if self.copied == "Code copied" {
             ui.small(self.copied);
         }
     }
@@ -681,8 +683,8 @@ impl eframe::App for App {
                             .max(0.),
                     );
                     for (tab, host, name) in [
-                        (Tab::Control, true, "Kelola sesi"),
-                        (Tab::Control, false, "Gabung sesi"),
+                        (Tab::Control, true, "Host session"),
+                        (Tab::Control, false, "Join session"),
                         (Tab::Video, false, "Streaming"),
                     ] {
                         let selected = self.tab == tab && (tab == Tab::Video || host == self.host);
@@ -728,7 +730,7 @@ impl eframe::App for App {
                                 self.pair_key.clear();
                                 self.show_key = false;
                                 self.control_error = false;
-                                self.control_status = "Belum terhubung".into();
+                                self.control_status = "Not connected".into();
                             }
                             self.tab = tab;
                             self.copied = "";
@@ -747,15 +749,15 @@ impl eframe::App for App {
                     ui.horizontal(|ui| {
                         let mut edges = self.edges.load(Ordering::Relaxed);
                         if ui
-                            .checkbox(&mut edges, "Pindah kursor di tepi layar")
-                            .on_hover_text("Matikan untuk menahan kursor di perangkat ini.")
+                            .checkbox(&mut edges, "Switch at screen edges")
+                            .on_hover_text("Turn off to keep the cursor on this device.")
                             .changed()
                         {
                             self.edges.store(edges, Ordering::Relaxed);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new("Ctrl+Alt+F12").monospace().color(INK));
-                            ui.colored_label(MUTED, "Putus kontrol");
+                            ui.colored_label(MUTED, "Disconnect");
                         });
                     });
                 });
@@ -817,15 +819,15 @@ fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 fn source_name(source: Source) -> &'static str {
     match source {
-        Source::Desktop => "Layar utama",
-        Source::Window => "Jendela game",
-        Source::Test => "Pola tes + nada",
+        Source::Desktop => "Main display",
+        Source::Window => "Game window",
+        Source::Test => "Test pattern + tone",
     }
 }
 
 fn preset_name(preset: Preset) -> &'static str {
     match preset {
-        Preset::Hemat => "Hemat · 720p30",
+        Preset::Economy => "Economy · 720p30",
         Preset::Wifi => "Wi-Fi · 720p60",
         Preset::Lan => "LAN · 1080p60",
     }
@@ -833,7 +835,7 @@ fn preset_name(preset: Preset) -> &'static str {
 
 fn encoder_name(encoder: Encoder) -> &'static str {
     match encoder {
-        Encoder::Auto => "Otomatis",
+        Encoder::Auto => "Automatic",
         Encoder::Nvenc => "NVIDIA NVENC",
         Encoder::Amf => "AMD AMF",
         Encoder::Qsv => "Intel Quick Sync",
@@ -882,14 +884,14 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "membutuhkan FFmpeg dengan SRT; set MUZZY_TEST_FFMPEG"]
+    #[ignore = "requires FFmpeg with SRT support and MUZZY_TEST_FFMPEG set"]
     fn starts_and_stops_the_gui_stream_worker() {
         let ffmpeg =
             PathBuf::from(std::env::var_os("MUZZY_TEST_FFMPEG").expect("MUZZY_TEST_FFMPEG"));
         let mut gui = App::new();
         gui.ip = "127.0.0.1".into();
         gui.source = Source::Test;
-        gui.preset = Preset::Hemat;
+        gui.preset = Preset::Economy;
         gui.ffmpeg = ffmpeg.clone();
         let port = UdpSocket::bind("127.0.0.1:0").unwrap();
         gui.port = port.local_addr().unwrap().port();

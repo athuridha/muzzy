@@ -49,11 +49,11 @@ fn monitor(p: &egui::Painter, r: Rect, id: i32, selected: bool, online: bool) {
         Color32::WHITE,
     );
     let status = if id == 1 {
-        "Pengelola"
+        "Host"
     } else if online {
-        "Terhubung"
+        "Connected"
     } else {
-        "Tersedia"
+        "Available"
     };
     p.text(
         glass.left_bottom() + vec2(6., -1.),
@@ -77,10 +77,10 @@ impl App {
     pub(super) fn arrangement(&mut self, ui: &mut egui::Ui) {
         let full = !self.layout.lock().unwrap().cells.contains(&0);
         ui.horizontal(|ui| {
-            title(ui, "Susunan layar");
+            title(ui, "Screen layout");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(!full, egui::Button::new("+  Tambah layar"))
+                    .add_enabled(!full, egui::Button::new("+ Add screen"))
                     .clicked()
                 {
                     let mut layout = self.layout.lock().unwrap();
@@ -93,7 +93,7 @@ impl App {
                     && ui
                         .add_enabled(
                             self.control.is_none(),
-                            egui::Button::new(format!("Hapus layar {:02}", self.selected)),
+                            egui::Button::new(format!("Remove screen {:02}", self.selected)),
                         )
                         .clicked()
                 {
@@ -109,10 +109,10 @@ impl App {
         let grid = self.layout.lock().unwrap().clone();
         let count = grid.cells.iter().filter(|&&id| id != 0).count();
         ui.horizontal(|ui| {
-            ui.colored_label(MUTED, "Seret layar mengikuti posisinya di meja.");
+            ui.colored_label(MUTED, "Drag screens to match your setup.");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!("{count} / {CAPACITY} layar"))
+                    RichText::new(format!("{count} / {CAPACITY} screens"))
                         .monospace()
                         .small()
                         .color(MUTED),
@@ -185,7 +185,7 @@ impl App {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Button,
                     true,
-                    format!("Pindahkan layar {id:02}"),
+                    format!("Move screen {id:02}"),
                 )
             });
             if hit.gained_focus() || hit.clicked() || hit.drag_started() {
@@ -286,5 +286,5 @@ fn save_layout(layout: &Layout) -> Option<String> {
     })();
     result
         .err()
-        .map(|e| format!("Susunan belum tersimpan: {e}"))
+        .map(|e| format!("Could not save the layout: {e}"))
 }

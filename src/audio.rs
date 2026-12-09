@@ -20,7 +20,7 @@ type Samples = Arc<Mutex<VecDeque<f32>>>;
 pub fn list() -> Result<()> {
     let host = cpal::default_host();
     if let Some(default) = host.default_output_device() {
-        println!("Default Windows: {}", default.name()?);
+        println!("Windows default: {}", default.name()?);
     }
     for (index, device) in host.output_devices()?.enumerate() {
         println!("{}  {}", index + 1, device.name()?);
@@ -51,10 +51,10 @@ impl Loopback {
             Some(index) => host
                 .output_devices()?
                 .nth(index as usize - 1)
-                .ok_or("Nomor perangkat tidak ditemukan. Jalankan subperintah audio.")?,
+                .ok_or("Audio device number not found. Run the audio command to list devices.")?,
             None => host
                 .default_output_device()
-                .ok_or("Windows tidak punya output audio aktif.")?,
+                .ok_or("Windows has no active audio output.")?,
         };
         let supported = device.default_output_config()?;
         let config = supported.config();
@@ -66,10 +66,10 @@ impl Loopback {
             SampleFormat::F32 => capture::<f32>(&device, &config, &samples, &failed)?,
             SampleFormat::I16 => capture::<i16>(&device, &config, &samples, &failed)?,
             SampleFormat::I32 => capture::<i32>(&device, &config, &samples, &failed)?,
-            format => return Err(format!("Format output audio {format} belum didukung.").into()),
+            format => return Err(format!("Audio output format {format} is unsupported.").into()),
         };
         stream.play()?;
-        println!("Audio desktop dari {}", device.name()?);
+        println!("Desktop audio from {}", device.name()?);
         Ok(Self {
             rate,
             channels,
@@ -139,7 +139,7 @@ where
             }
         },
         move |err| {
-            eprintln!("Audio terputus ({err}).");
+            eprintln!("Audio disconnected ({err}).");
             failed.store(true, Ordering::Relaxed);
         },
         None,

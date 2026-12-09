@@ -2,7 +2,7 @@
   #define PayloadDir "..\..\muzzy-package-minimal"
 #endif
 
-#define AppVersion "0.3.2"
+#define AppVersion "0.3.3"
 
 [Setup]
 AppId={{60680536-4AE4-4BDF-A731-C964C58EE5B2}
@@ -30,7 +30,7 @@ Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 [Files]
 Source: "{#PayloadDir}\muzzy.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\media\*"; DestDir: "{app}\media"; Flags: ignoreversion recursesubdirs
-Source: "..\README.md"; DestDir: "{app}"; DestName: "Panduan muzzy.md"; Flags: ignoreversion
+Source: "..\docs\guide.md"; DestDir: "{app}"; DestName: "Muzzy Guide.md"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\Muzzy"; Filename: "{app}\muzzy.exe"; WorkingDir: "{app}"

@@ -87,7 +87,7 @@ pub fn new_key() -> Result<String> {
 pub fn parse_key(value: &str) -> Result<[u8; 32]> {
     let value = value.trim();
     if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Kode pairing harus berisi 64 karakter dari pengelola sesi.".into());
+        return Err("Enter the 64-character pairing code from the host.".into());
     }
     let mut key = [0; 32];
     for (index, byte) in key.iter_mut().enumerate() {
@@ -105,7 +105,10 @@ impl Cipher {
     fn next(&mut self) -> Result<[u8; 12]> {
         let mut nonce = [0; 12];
         nonce[4..].copy_from_slice(&self.sequence.to_le_bytes());
-        self.sequence = self.sequence.checked_add(1).ok_or("Sesi KVM berakhir.")?;
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or("The control session ended.")?;
         Ok(nonce)
     }
 
@@ -115,7 +118,7 @@ impl Cipher {
         let tag = self
             .cipher
             .encrypt_in_place_detached((&nonce).into(), b"", &mut payload)
-            .map_err(|_| "Enkripsi KVM gagal.")?;
+            .map_err(|_| "Could not encrypt the control message.")?;
         let mut frame = [0u8; 29];
         frame[..13].copy_from_slice(&payload);
         frame[13..].copy_from_slice(&tag);
@@ -130,7 +133,7 @@ impl Cipher {
         let (payload, tag) = frame.split_at_mut(13);
         self.cipher
             .decrypt_in_place_detached((&nonce).into(), b"", payload, (&*tag).into())
-            .map_err(|_| "Kode pairing salah atau sesi KVM tidak valid.")?;
+            .map_err(|_| "The pairing code is incorrect or the control session is invalid.")?;
         Ok(Packet::decode((&*payload).try_into()?))
     }
 }
@@ -160,7 +163,7 @@ fn handshake(
     let build = |direction: &[u8]| -> Result<Cipher> {
         let mut key = [0; 32];
         hkdf.expand(direction, &mut key)
-            .map_err(|_| "Pembuatan kunci KVM gagal.")?;
+            .map_err(|_| "Could not generate the session key.")?;
         Ok(Cipher {
             cipher: ChaCha20Poly1305::new((&key).into()),
             sequence: 0,
@@ -176,7 +179,7 @@ fn handshake(
     tx.send(stream, Packet(HELLO, i32::from(a_left), 0, 0))?;
     let hello = rx.read(stream)?;
     if hello.0 != HELLO {
-        return Err("Versi KVM berbeda.".into());
+        return Err("The devices use incompatible control protocols.".into());
     }
     Ok((tx, rx, if host { a_left } else { hello.1 == 1 }))
 }
@@ -197,11 +200,11 @@ pub fn run(
             tx.send(&mut stream, Packet(CLAIM, id, 0, 0))?;
             let first = rx
                 .read(&mut stream)
-                .map_err(|_| "Slot belum tersedia, sudah terisi, atau sesi terputus.")?;
+                .map_err(|_| "The slot is unavailable, already in use, or the session ended.")?;
             if first.0 != MASK {
-                return Err("Respons sesi tidak valid.".into());
+                return Err("The host returned an invalid session response.".into());
             }
-            let _ = events.send(Event::Status(format!("Terhubung sebagai Layar {id}")));
+            let _ = events.send(Event::Status(format!("Connected as Screen {id}")));
             session(&mut stream, tx, rx, stop, edges, false, first.1)
         }
     }
@@ -262,7 +265,7 @@ fn session(
     if stop.load(Ordering::Relaxed) {
         Ok(())
     } else {
-        Err("Kontrol terputus. Pairing ulang untuk menyambung.".into())
+        Err("Control disconnected. Pair again to reconnect.".into())
     }
 }
 
@@ -440,7 +443,7 @@ fn pump(
             }
         });
         if !ready {
-            return Err("Windows tidak bisa memasang kontrol mouse dan keyboard.".into());
+            return Err("Windows could not enable mouse and keyboard sharing.".into());
         }
     }
     Ok(())

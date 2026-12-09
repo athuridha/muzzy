@@ -164,7 +164,7 @@ fn serve(
         let mut serial = 0;
         let mut router = Router::default();
         let mut last = None;
-        let _ = events.send(Event::Status("Sesi aktif".into()));
+        let _ = events.send(Event::Status("Session active".into()));
         while !hub_stop.load(Ordering::Relaxed) {
             let grid = layout.lock().unwrap().clone();
             for join in joins.try_iter() {

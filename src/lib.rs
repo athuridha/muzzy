@@ -28,7 +28,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Parser)]
-#[command(version, about = "Kirim gameplay dari Windows ke OBS lewat SRT.")]
+#[command(version, about = "Stream gameplay from Windows over SRT.")]
 struct Cli {
     #[arg(long, global = true, default_value = "ffmpeg.exe")]
     ffmpeg: PathBuf,
@@ -38,46 +38,48 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Mode {
-    /// Mulai mengirim gameplay ke penerima OBS.
-    Kirim(Send),
-    /// Tampilkan perangkat audio output di perangkat ini.
+    /// Send gameplay to an SRT receiver.
+    #[command(alias = "kirim")]
+    Send(Send),
+    /// List the audio output devices on this PC.
     Audio,
 }
 
 #[derive(Args)]
 struct Send {
-    /// Alamat IPv4 penerima yang menjalankan OBS.
-    tujuan: Ipv4Addr,
+    /// IPv4 address of the SRT receiver.
+    receiver: Ipv4Addr,
     #[arg(long, default_value_t = 9000, value_parser = clap::value_parser!(u16).range(1..))]
     port: u16,
-    #[arg(long, value_enum, default_value = "wifi")]
-    profil: Preset,
+    #[arg(long, alias = "profil", value_enum, default_value = "wifi")]
+    preset: Preset,
     #[arg(long, value_enum, default_value = "auto")]
     encoder: Encoder,
-    /// Judul persis jendela game. Pakai mode Windowed atau Borderless di game.
-    #[arg(long, conflicts_with = "layar")]
-    jendela: Option<String>,
-    /// Indeks layar Desktop Duplication, mulai dari 0.
-    #[arg(long)]
-    layar: Option<u16>,
-    /// Nomor perangkat dari perintah audio. Default mengikuti output Windows saat mulai.
-    #[arg(long, conflicts_with_all = ["tanpa_audio", "tes"], value_parser = clap::value_parser!(u16).range(1..))]
-    perangkat: Option<u16>,
-    #[arg(long)]
-    tanpa_audio: bool,
-    #[arg(long)]
-    kursor: bool,
-    /// Kirim pola warna dan nada tes tanpa menangkap desktop.
-    #[arg(long, conflicts_with_all = ["layar", "jendela", "kursor"])]
-    tes: bool,
-    /// Keluar setelah percobaan kirim pertama selesai.
-    #[arg(long)]
-    sekali: bool,
+    /// Exact title of the game window. Run the game in windowed or borderless mode.
+    #[arg(long, alias = "jendela", conflicts_with = "screen")]
+    window: Option<String>,
+    /// Desktop Duplication display index, starting at zero.
+    #[arg(long, alias = "layar")]
+    screen: Option<u16>,
+    /// Device number from the audio command. Uses the default Windows output at startup.
+    #[arg(long, alias = "perangkat", conflicts_with_all = ["no_audio", "test"], value_parser = clap::value_parser!(u16).range(1..))]
+    audio_device: Option<u16>,
+    #[arg(long, alias = "tanpa-audio")]
+    no_audio: bool,
+    #[arg(long, alias = "kursor")]
+    cursor: bool,
+    /// Stream a test pattern and tone without capturing the desktop.
+    #[arg(long, alias = "tes", conflicts_with_all = ["screen", "window", "cursor"])]
+    test: bool,
+    /// Exit after the first streaming attempt ends.
+    #[arg(long, alias = "sekali")]
+    once: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum Preset {
-    Hemat,
+    #[value(alias = "hemat")]
+    Economy,
     Wifi,
     Lan,
 }
@@ -92,7 +94,7 @@ struct Quality {
 impl Preset {
     fn quality(self) -> Quality {
         match self {
-            Self::Hemat => Quality {
+            Self::Economy => Quality {
                 size: "1280x720",
                 fps: 30,
                 kbps: 2500,
@@ -175,7 +177,7 @@ impl Encoder {
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
-        Err(format!("Encoder H.264 tidak bisa dimulai. {last_error}").into())
+        Err(format!("Could not start an H.264 encoder. {last_error}").into())
     }
 }
 
@@ -223,15 +225,15 @@ impl Capture {
     }
 
     fn select(ffmpeg: &PathBuf, args: &Send, fps: u32) -> Result<Self> {
-        if args.tes {
+        if args.test {
             return Ok(Self::Test);
         }
         let mut candidates = Vec::new();
-        if let Some(window) = &args.jendela {
+        if let Some(window) = &args.window {
             candidates.push(Self::Window(window.clone()));
         } else {
-            candidates.push(Self::Dxgi(args.layar.unwrap_or(0)));
-            if args.layar.is_none() {
+            candidates.push(Self::Dxgi(args.screen.unwrap_or(0)));
+            if args.screen.is_none() {
                 candidates.push(Self::Desktop);
             }
         }
@@ -239,7 +241,7 @@ impl Capture {
         for capture in candidates {
             let mut command = command(ffmpeg);
             command.args(["-loglevel", "error"]);
-            capture.input(&mut command, fps, args.kursor);
+            capture.input(&mut command, fps, args.cursor);
             let output = command
                 .args(["-frames:v", "1", "-f", "null", "-"])
                 .output()?;
@@ -249,17 +251,17 @@ impl Capture {
             last_error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         }
         Err(format!(
-            "Capture gagal. Pastikan Windows terbuka dan jendela game terlihat. {last_error}"
+            "Capture failed. Unlock Windows and make sure the game window is visible. {last_error}"
         )
         .into())
     }
 
     fn label(&self) -> &str {
         match self {
-            Self::Test => "pola tes",
+            Self::Test => "test pattern",
             Self::Window(title) => title,
-            Self::Dxgi(_) => "layar DXGI",
-            Self::Desktop => "desktop GDI",
+            Self::Dxgi(_) => "DXGI display",
+            Self::Desktop => "GDI desktop",
         }
     }
 }
@@ -267,7 +269,7 @@ impl Capture {
 pub fn cli() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Mode::Kirim(args) => {
+        Mode::Send(args) => {
             let stopping = Arc::new(AtomicBool::new(false));
             let signal = Arc::clone(&stopping);
             ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
@@ -344,17 +346,18 @@ fn run(
 ) -> Result<()> {
     status(
         events.as_ref(),
-        "Memeriksa FFmpeg dan sumber capture…".into(),
+        "Checking FFmpeg and the capture source…".into(),
     );
-    let protocols = command(ffmpeg).arg("-protocols").output()
-        .map_err(|err| format!("FFmpeg tidak bisa dijalankan. Pasang FFmpeg atau isi --ffmpeg dengan path ke ffmpeg.exe. {err}"))?;
+    let protocols = command(ffmpeg).arg("-protocols").output().map_err(|err| {
+        format!("Could not start FFmpeg. Use --ffmpeg to specify the path to ffmpeg.exe. {err}")
+    })?;
     if !String::from_utf8_lossy(&protocols.stdout)
         .lines()
         .any(|line| line.trim() == "srt")
     {
-        return Err("Build FFmpeg ini tidak punya dukungan SRT.".into());
+        return Err("This FFmpeg build does not support SRT.".into());
     }
-    let quality = args.profil.quality();
+    let quality = args.preset.quality();
     if stopping.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -366,10 +369,10 @@ fn run(
     let latency_micros = quality.latency * 1000;
     let target = format!(
         "srt://{}:{}?mode=caller&transtype=live&pkt_size=1316&latency={latency_micros}&connect_timeout=2500&timeout=2500000",
-        args.tujuan, args.port
+        args.receiver, args.port
     );
     let detail = format!(
-        "Sumber {} | {} @ {} fps | {} kbps | {}",
+        "Source {} | {} @ {} fps | {} kbps | {}",
         capture.label(),
         quality.size,
         quality.fps,
@@ -380,11 +383,8 @@ fn run(
         let _ = events.try_send(StreamEvent::Detail(detail));
     } else {
         println!("{detail}");
-        println!(
-            "Input OBS di penerima: {}",
-            receiver_url(args.port, args.profil)
-        );
-        println!("Input Format: mpegts. Ctrl+C untuk berhenti.");
+        println!("Receiver URL: {}", receiver_url(args.port, args.preset));
+        println!("Input format is mpegts. Press Ctrl+C to stop.");
     }
     let mut quick_fails = 0;
     while !stopping.load(Ordering::Relaxed) {
@@ -405,9 +405,9 @@ fn run(
         } else {
             command.arg("-stats");
         }
-        capture.input(&mut command, quality.fps, args.kursor);
-        let audio = if !args.tes && !args.tanpa_audio {
-            Some(audio::Loopback::new(args.perangkat)?)
+        capture.input(&mut command, quality.fps, args.cursor);
+        let audio = if !args.test && !args.no_audio {
+            Some(audio::Loopback::new(args.audio_device)?)
         } else {
             None
         };
@@ -429,7 +429,7 @@ fn run(
                 "pipe:0",
             ]);
             command.stdin(Stdio::piped());
-        } else if args.tes && !args.tanpa_audio {
+        } else if args.test && !args.no_audio {
             command.args([
                 "-re",
                 "-f",
@@ -440,7 +440,7 @@ fn run(
         }
         let (width, height) = quality.size.split_once('x').unwrap();
         command.args(["-map", "0:v:0"]);
-        if !args.tanpa_audio {
+        if !args.no_audio {
             command.args(["-map", "1:a:0"]);
         }
         command.args(["-vf",
@@ -466,7 +466,7 @@ fn run(
         ]);
         status(
             events.as_ref(),
-            format!("Menyambung ke {}:{}…", args.tujuan, args.port),
+            format!("Connecting to {}:{}…", args.receiver, args.port),
         );
         let started = Instant::now();
         let mut child = command.spawn()?;
@@ -533,25 +533,25 @@ fn run(
         if stopping.load(Ordering::Relaxed) {
             return Ok(());
         }
-        if args.sekali {
+        if args.once {
             return if exit.success() {
                 Ok(())
             } else {
-                Err(format!("FFmpeg berhenti ({exit}).").into())
+                Err(format!("FFmpeg exited ({exit}).").into())
             };
         }
         if started.elapsed() < Duration::from_secs(1) {
             quick_fails += 1;
             if quick_fails >= 3 {
                 return Err(
-                    "Sender tiga kali berhenti sebelum satu detik. Periksa pesan FFmpeg di atas."
+                    "The stream stopped within one second three times. Check the FFmpeg log for details."
                         .into(),
                 );
             }
         } else {
             quick_fails = 0;
         }
-        status(events.as_ref(), "Feed putus. Menyambung ulang…".into());
+        status(events.as_ref(), "Stream interrupted. Reconnecting…".into());
         thread::sleep(Duration::from_secs(1));
     }
     Ok(())

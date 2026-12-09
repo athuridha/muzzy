@@ -1,31 +1,47 @@
-# Muzzy
+<p align="center">
+  <img src="assets/muzzy.png" width="140" alt="Muzzy emblem">
+</p>
 
-**Main di satu PC, urus siaran dari PC lain.** Muzzy mengirim gambar dan audio lewat Wi-Fi atau LAN tanpa capture card. Lo juga bisa pakai satu mouse dan keyboard untuk mengontrol beberapa PC, seperti pindah antar-monitor.
+<h1 align="center">Muzzy</h1>
 
-![Demo Muzzy menambah Layar 03 dan menyeretnya ke bawah Layar 02](docs/muzzy-demo.gif)
+<p align="center">
+  Play on one PC. Run the stream from another.
+</p>
 
-Di demo ini, Layar 03 ditambahkan lalu diseret ke bawah Layar 02. Susun layar sesuai posisi perangkat di meja.
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a>
+</p>
 
-## Mulai pakai
+![Muzzy adds a third screen and drags it below the second screen](docs/muzzy-demo.gif)
 
-Jalankan installer Windows x64, lalu buka **Muzzy** dari menu Start. Hubungkan perangkat ke Wi-Fi atau LAN yang sama.
+Muzzy streams gameplay and desktop audio between Windows PCs on the same network. Share a mouse and keyboard across those PCs and move the pointer between them like you would with a multi-monitor setup.
 
-### Pakai satu mouse dan keyboard
+## Features
 
-1. Di perangkat utama, buka **Kelola sesi**. Perangkat ini menempati **Layar 01**.
-2. Klik **Tambah layar** untuk setiap perangkat, lalu seret kartu layar ke posisi yang diinginkan. Muzzy mendukung hingga **16 perangkat** dalam satu sesi.
-3. Klik **Siapkan pairing**. Di perangkat lain, buka **Gabung sesi**, isi IP pengelola, nomor slot, dan kode pairing, lalu klik **Hubungkan**.
-4. Saat indikator layar menyala hijau, geser kursor melewati tepi layar menuju perangkat berikutnya. Tekan **Ctrl+Alt+F12** kapan saja untuk mengakhiri kontrol.
+- **Gameplay and audio over SRT.** Capture your main display or a game window and send it over Wi-Fi or Ethernet without a capture card.
+- **One mouse and keyboard.** Share control across up to 16 Windows PCs in one session and switch by moving the pointer past a screen edge.
+- **Drag-and-drop layout.** Arrange the screens to match their positions on your desk. Muzzy saves the layout for your next session.
+- **Built-in test signal.** Verify that video and audio reach your streaming PC before switching to the game.
+- **Streaming presets.** Choose 720p30, 720p60, or 1080p60 to suit your network.
 
-### Kirim gameplay ke PC streaming
+## Install
 
-1. Di PC game, buka **Streaming**. Masukkan IP PC penerima, pilih **Pola tes + nada**, lalu klik **Salin URL**.
-2. Tambahkan sumber SRT di aplikasi streaming pada PC penerima. Kalau pakai OBS, tambahkan **Media Source**, matikan **Local File**, tempel URL ke **Input**, dan isi **Input Format** dengan `mpegts`.
-3. Kembali ke Muzzy dan klik **Mulai kirim**. Setelah gambar dan audio tes muncul, hentikan tes, pilih **Layar utama** atau **Jendela game**, lalu mulai lagi.
-4. Dari PC penerima, jalankan siaran ke platform pilihan lo. Gunakan profil **Hemat** jika streaming tersendat di Wi-Fi.
+1. Run the Muzzy Windows x64 installer on each PC you want to control or use as a capture source. It includes the media engine and installs for your Windows account without administrator access.
+2. Open **Muzzy** from the Start menu. Connect your PCs to the same local network.
 
-Untuk game yang mengunci kursor saat fullscreen, coba mode **Borderless** atau **Windowed** agar kursor bisa pindah layar.
+## Quick start
 
-## Kontributor
+- **Mouse and keyboard.** Arrange your display slots in **Host session**, start pairing, then use **Join session** on each other PC.
+- **Game streaming.** Set the receiver IP in **Streaming**, start with **Test pattern + tone**, and add the SRT input on your streaming PC. Switch the source to your display or game window once the test signal arrives.
 
-[@athuridha](https://github.com/athuridha)
+[Read the setup guide](docs/guide.md) for pairing and the OBS example.
+
+## Build
+
+See the [Windows build and packaging guide](docs/build.md).
+
+## Contributor
+
+[@athuridha](https://github.com/athuridha) · Creator and maintainer

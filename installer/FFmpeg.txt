@@ -1,0 +1,24 @@
+FFmpeg 9.0.3 for Muzzy
+
+This build contains Windows DXGI and GDI capture, the video and audio
+processing used by Muzzy, and MPEG-TS over SRT. The H.264 encoders
+are libx264 and the NVIDIA NVENC, AMD AMF and Intel QSV interfaces.
+GPU acceleration uses a compatible driver already available on Windows.
+
+The build is distributed under GPL version 3 or later. See LICENSE
+and the third-party notices in licenses. The bundled GCC runtime is
+covered by the GCC Runtime Library Exception.
+
+The companion Muzzy-0.3.2-media-source.zip contains the FFmpeg source,
+the media library source packages, and the configure script used for
+this build. The upstream FFmpeg release is also available at
+https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz
+
+Build environment: MSYS2 UCRT64, GCC 16.2.0-7, NASM 3.02-1.
+The matching MSYS2 source archives are in
+https://repo.msys2.org/mingw/sources/
+
+Run from an MSYS2 UCRT64 shell after making the x264, SRT, OpenSSL,
+oneVPL, AMF and ffnvcodec development files available:
+
+    bash build-ffmpeg.sh /path/to/ffmpeg-9.0.3 /path/to/build
